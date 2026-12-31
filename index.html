@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport"
+    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#050b14" />
+  <title>OmniLens HUD - 即時物體偵測</title>
+  <style>
+    :root {
+      --hud-cyan: #00e5ff;
+      --hud-green: #3dffb0;
+      --hud-bg: rgba(6, 16, 28, 0.72);
+      --hud-border: rgba(0, 229, 255, 0.45);
+      --hud-text: #e6f9ff;
+      --hud-muted: #8ec3d6;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #050b14;
+      color: var(--hud-text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft JhengHei", sans-serif;
+    }
+
+    .stage {
+      position: relative;
+      width: 100vw;
+      height: 100dvh;
+      overflow: hidden;
+      background: #050b14;
+    }
+
+    video {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform-origin: center;
+    }
+
+    video.mirrored {
+      transform: scaleX(-1);
+    }
+
+    canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    /* 頂部 HUD 狀態列 */
+    .hud-top {
+      position: fixed;
+      top: calc(12px + env(safe-area-inset-top));
+      left: 12px;
+      right: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      z-index: 10;
+      pointer-events: none;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      background: var(--hud-bg);
+      border: 1px solid var(--hud-border);
+      border-radius: 6px;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      font-size: 13px;
+      letter-spacing: 0.4px;
+      box-shadow: 0 0 14px rgba(0, 229, 255, 0.16);
+    }
+
+    .brand {
+      font-weight: 700;
+      color: var(--hud-cyan);
+      letter-spacing: 1px;
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--hud-green);
+      box-shadow: 0 0 8px var(--hud-green);
+    }
+
+    .dot.idle {
+      background: #ffb74d;
+      box-shadow: 0 0 8px #ffb74d;
+    }
+
+    .mono {
+      font-variant-numeric: tabular-nums;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    /* 底部操作列 */
+    .hud-bottom {
+      position: fixed;
+      bottom: calc(18px + env(safe-area-inset-bottom));
+      left: 16px;
+      right: 16px;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 12px;
+      z-index: 10;
+    }
+
+    .hud-btn {
+      appearance: none;
+      border: 1px solid var(--hud-cyan);
+      background: rgba(6, 20, 36, 0.8);
+      color: var(--hud-text);
+      padding: 12px 18px;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 0.5px;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      box-shadow: 0 0 16px rgba(0, 229, 255, 0.22);
+      cursor: pointer;
+      transition: transform 0.12s ease, background 0.15s ease;
+    }
+
+    .hud-btn:active {
+      transform: scale(0.96);
+      background: rgba(0, 229, 255, 0.22);
+    }
+
+    .hud-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    /* 啟動 / 載入 / 錯誤遮罩 */
+    .overlay {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      gap: 14px;
+      padding: 24px;
+      text-align: center;
+      background: radial-gradient(circle at center, rgba(10, 28, 48, 0.88), rgba(4, 10, 20, 0.96));
+      z-index: 20;
+    }
+
+    .overlay.hidden {
+      display: none;
+    }
+
+    .overlay h1 {
+      font-size: 22px;
+      color: var(--hud-cyan);
+      letter-spacing: 2px;
+    }
+
+    .overlay p {
+      max-width: 320px;
+      font-size: 14px;
+      line-height: 1.6;
+      color: var(--hud-muted);
+    }
+
+    .error-text {
+      color: #ff8a80 !important;
+    }
+  </style>
+</head>
+
+<body>
+  <div class="stage">
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="overlay"></canvas>
+
+    <header class="hud-top">
+      <div class="status-pill">
+        <span id="statusDot" class="dot idle"></span>
+        <span class="brand">OMNILENS</span>
+        <span id="camLabel">後鏡頭</span>
+      </div>
+      <div class="status-pill mono">
+        <span id="fpsText">FPS: --</span>
+        <span>|</span>
+        <span id="countText">OBJ: 0</span>
+      </div>
+    </header>
+
+    <footer class="hud-bottom">
+      <button id="switchBtn" class="hud-btn" disabled>切換前後鏡頭</button>
+    </footer>
+
+    <section id="startOverlay" class="overlay">
+      <h1>OMNILENS HUD</h1>
+      <p id="overlayMessage">正在載入 EfficientDet-Lite0 偵測模型，請稍候...</p>
+      <button id="startBtn" class="hud-btn" disabled>載入中...</button>
+    </section>
+  </div>
+
+  <script type="module">
+    import {
+      FilesetResolver,
+      ObjectDetector
+    } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+
+    const MODEL_URL =
+      "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite";
+    const WASM_URL =
+      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+
+    const video = document.getElementById("video");
+    const canvas = document.getElementById("overlay");
+    const ctx = canvas.getContext("2d");
+
+    const statusDot = document.getElementById("statusDot");
+    const camLabel = document.getElementById("camLabel");
+    const fpsText = document.getElementById("fpsText");
+    const countText = document.getElementById("countText");
+    const switchBtn = document.getElementById("switchBtn");
+
+    const startOverlay = document.getElementById("startOverlay");
+    const overlayMessage = document.getElementById("overlayMessage");
+    const startBtn = document.getElementById("startBtn");
+
+    let objectDetector = null;
+    let currentStream = null;
+    let facingMode = "environment"; // 預設手機後鏡頭
+    let rafId = null;
+    let lastVideoTime = -1;
+    let lastFrameTs = performance.now();
+    let smoothedFps = 0;
+    let isSwitching = false;
+
+    function resizeCanvas() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      canvas.style.width = `${w}px`;
+      canvas.style.height = `${h}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    window.addEventListener("resize", resizeCanvas);
+    window.addEventListener("orientationchange", () => setTimeout(resizeCanvas, 150));
+    resizeCanvas();
+
+    async function initDetector() {
+      try {
+        const vision = await FilesetResolver.forVisionTasks(WASM_URL);
+        try {
+          objectDetector = await ObjectDetector.createFromOptions(vision, {
+            baseOptions: { modelAssetPath: MODEL_URL, delegate: "GPU" },
+            scoreThreshold: 0.4,
+            maxResults: 5,
+            runningMode: "VIDEO"
+          });
+        } catch (gpuErr) {
+          console.warn("GPU delegate failed, fallback to CPU:", gpuErr);
+          objectDetector = await ObjectDetector.createFromOptions(vision, {
+            baseOptions: { modelAssetPath: MODEL_URL, delegate: "CPU" },
+            scoreThreshold: 0.4,
+            maxResults: 5,
+            runningMode: "VIDEO"
+          });
+        }
+
+        overlayMessage.textContent = "模型已就緒，點擊下方按鈕啟動鏡頭並授權存取。";
+        startBtn.textContent = "啟動後鏡頭";
+        startBtn.disabled = false;
+      } catch (err) {
+        console.error(err);
+        overlayMessage.textContent = `模型載入失敗：${err.message || err}`;
+        overlayMessage.classList.add("error-text");
+        startBtn.textContent = "載入失敗";
+      }
+    }
+
+    function stopStream() {
+      if (currentStream) {
+        currentStream.getTracks().forEach((track) => track.stop());
+        currentStream = null;
+      }
+    }
+
+    async function startCamera(mode) {
+      stopStream();
+      facingMode = mode;
+      video.classList.toggle("mirrored", facingMode === "user");
+      camLabel.textContent = facingMode === "environment" ? "後鏡頭" : "前鏡頭";
+
+      const constraints = {
+        audio: false,
+        video: {
+          facingMode: { ideal: facingMode },
+          width: { ideal: 1280 },
+          height: { ideal: 720 }
+        }
+      };
+
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      currentStream = stream;
+      video.srcObject = stream;
+      await video.play();
+      lastVideoTime = -1;
+    }
+
+    function drawCornerBox(x, y, w, h, color, cornerLen = 18, lineWidth = 2.5) {
+      const cl = Math.min(cornerLen, Math.max(8, w * 0.25), Math.max(8, h * 0.25));
+
+      ctx.save();
+      ctx.fillStyle = "rgba(0, 229, 255, 0.06)";
+      ctx.fillRect(x, y, w, h);
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lineWidth;
+      ctx.lineCap = "square";
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 10;
+
+      ctx.beginPath();
+      // 左上
+      ctx.moveTo(x, y + cl);
+      ctx.lineTo(x, y);
+      ctx.lineTo(x + cl, y);
+      // 右上
+      ctx.moveTo(x + w - cl, y);
+      ctx.lineTo(x + w, y);
+      ctx.lineTo(x + w, y + cl);
+      // 左下
+      ctx.moveTo(x, y + h - cl);
+      ctx.lineTo(x, y + h);
+      ctx.lineTo(x + cl, y + h);
+      // 右下
+      ctx.moveTo(x + w - cl, y + h);
+      ctx.lineTo(x + w, y + h);
+      ctx.lineTo(x + w, y + h - cl);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawLabel(x, y, text, color) {
+      ctx.save();
+      ctx.font = '600 13px ui-monospace, SFMono-Regular, Menlo, Consolas, "Microsoft JhengHei", sans-serif';
+      const padX = 8;
+      const boxH = 24;
+      const textW = ctx.measureText(text).width;
+      const boxW = textW + padX * 2;
+      const drawX = Math.max(6, Math.min(window.innerWidth - boxW - 6, x));
+      const drawY = y - boxH - 6 < 58 ? y + 6 : y - boxH - 6;
+
+      ctx.fillStyle = "rgba(6, 18, 32, 0.84)";
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.fillRect(drawX, drawY, boxW, boxH);
+      ctx.strokeRect(drawX, drawY, boxW, boxH);
+
+      ctx.fillStyle = "#eaffff";
+      ctx.textBaseline = "middle";
+      ctx.fillText(text, drawX + padX, drawY + boxH / 2 + 0.5);
+      ctx.restore();
+    }
+
+    function drawReticle(cw, ch) {
+      const cx = cw / 2;
+      const cy = ch / 2;
+      ctx.save();
+      ctx.strokeStyle = "rgba(0, 229, 255, 0.25)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx - 10, cy);
+      ctx.lineTo(cx + 10, cy);
+      ctx.moveTo(cx, cy - 10);
+      ctx.lineTo(cx, cy + 10);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function renderLoop() {
+      const cw = window.innerWidth;
+      const ch = window.innerHeight;
+
+      if (objectDetector && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+        const now = performance.now();
+        if (video.currentTime !== lastVideoTime) {
+          lastVideoTime = video.currentTime;
+
+          const dt = Math.max(1, now - lastFrameTs);
+          const instFps = 1000 / dt;
+          smoothedFps = smoothedFps > 0 ? smoothedFps * 0.85 + instFps * 0.15 : instFps;
+          lastFrameTs = now;
+          fpsText.textContent = `FPS: ${smoothedFps.toFixed(1)}`;
+
+          const result = objectDetector.detectForVideo(video, now);
+          const detections = result.detections || [];
+          countText.textContent = `OBJ: ${detections.length}`;
+
+          ctx.clearRect(0, 0, cw, ch);
+          drawReticle(cw, ch);
+
+          // 對應 video object-fit: cover 的縮放與置中裁切偏移
+          const vw = video.videoWidth;
+          const vh = video.videoHeight;
+          const scale = Math.max(cw / vw, ch / vh);
+          const offsetX = (cw - vw * scale) / 2;
+          const offsetY = (ch - vh * scale) / 2;
+          const isMirrored = facingMode === "user";
+
+          for (const det of detections) {
+            const box = det.boundingBox;
+            const cat = det.categories && det.categories[0];
+            if (!box || !cat) continue;
+
+            const w = box.width * scale;
+            const h = box.height * scale;
+            let x = offsetX + box.originX * scale;
+            const y = offsetY + box.originY * scale;
+
+            if (isMirrored) {
+              x = cw - (x + w);
+            }
+
+            const scorePct = Math.round((cat.score || 0) * 100);
+            const label = `${cat.categoryName || "object"} ${scorePct}%`;
+            const color = scorePct >= 70 ? "#3dffb0" : "#00e5ff";
+
+            drawCornerBox(x, y, w, h, color);
+            drawLabel(x, y, label, color);
+          }
+        }
+      }
+
+      rafId = requestAnimationFrame(renderLoop);
+    }
+
+    startBtn.addEventListener("click", async () => {
+      startBtn.disabled = true;
+      startBtn.textContent = "開啟鏡頭中...";
+      overlayMessage.classList.remove("error-text");
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        overlayMessage.textContent = "此瀏覽器不支援相機存取，或未使用 HTTPS 連線。";
+        overlayMessage.classList.add("error-text");
+        startBtn.textContent = "無法使用";
+        return;
+      }
+
+      try {
+        await startCamera("environment");
+        startOverlay.classList.add("hidden");
+        statusDot.classList.remove("idle");
+        switchBtn.disabled = false;
+        if (rafId) cancelAnimationFrame(rafId);
+        renderLoop();
+      } catch (err) {
+        console.error(err);
+        overlayMessage.textContent = `無法開啟鏡頭：${err.message || err}`;
+        overlayMessage.classList.add("error-text");
+        startBtn.textContent = "重試啟動";
+        startBtn.disabled = false;
+      }
+    });
+
+    switchBtn.addEventListener("click", async () => {
+      if (isSwitching) return;
+      isSwitching = true;
+      switchBtn.disabled = true;
+      const nextMode = facingMode === "environment" ? "user" : "environment";
+      try {
+        await startCamera(nextMode);
+      } catch (err) {
+        console.error(err);
+        alert(`切換鏡頭失敗：${err.message || err}`);
+      } finally {
+        switchBtn.disabled = false;
+        isSwitching = false;
+      }
+    });
+
+    initDetector();
+  </script>
+</body>
+
+</html>
