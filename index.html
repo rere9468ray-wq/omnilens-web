@@ -400,7 +400,6 @@
       if (sw <= 1 || sh <= 1) return null;
 
       const shortSide = Math.min(sw, sh);
-      const longSide = Math.max(sw, sh);
       let dw = sw;
       let dh = sh;
 
@@ -408,10 +407,14 @@
         const scale = CROP_MIN_SHORT_SIDE / shortSide;
         dw = Math.round(sw * scale);
         dh = Math.round(sh * scale);
-      } else if (longSide > CROP_MAX_LONG_SIDE) {
-        const scale = CROP_MAX_LONG_SIDE / longSide;
-        dw = Math.round(sw * scale);
-        dh = Math.round(sh * scale);
+      }
+
+      // 強制限制長邊不超過 1024px，避免細長邊界框放大後超過 Gemini/Canvas 限制
+      const resizedLongSide = Math.max(dw, dh);
+      if (resizedLongSide > CROP_MAX_LONG_SIDE) {
+        const capScale = CROP_MAX_LONG_SIDE / resizedLongSide;
+        dw = Math.max(1, Math.round(dw * capScale));
+        dh = Math.max(1, Math.round(dh * capScale));
       }
 
       cropCanvas.width = dw;
@@ -421,6 +424,7 @@
       cropCtx.drawImage(video, sx, sy, sw, sh, 0, 0, dw, dh);
 
       const dataUrl = cropCanvas.toDataURL("image/jpeg", CROP_JPEG_QUALITY);
+      if (!dataUrl || !dataUrl.startsWith("data:image/jpeg;base64,")) return null;
       return dataUrl.split(",")[1] || null;
     }
 
@@ -469,8 +473,20 @@
           let detail = `HTTP ${resp.status}`;
           try {
             const errJson = await resp.json();
-            if (errJson && (errJson.error || errJson.detail)) {
-              detail = `${resp.status}: ${errJson.error || errJson.detail}`;
+            if (errJson && errJson.detail) {
+              // 嘗試解析 Gemini 內層 error.message
+              let innerMsg = String(errJson.detail).replace(/\s+/g, " ").trim();
+              try {
+                const parsedInner = JSON.parse(errJson.detail);
+                if (parsedInner?.error?.message) {
+                  innerMsg = `${parsedInner.error.code || resp.status} ${parsedInner.error.message}`;
+                }
+              } catch {
+                // keep raw string
+              }
+              detail = innerMsg;
+            } else if (errJson && errJson.error) {
+              detail = `${resp.status}: ${errJson.error}`;
             }
           } catch {
             // ignore json parse error
@@ -485,7 +501,7 @@
         });
       } catch (err) {
         console.warn(`[Analyzer] Track #${track.id} failed:`, err);
-        const msg = err && err.message ? String(err.message).slice(0, 36) : "離線/API 錯誤";
+        const msg = err && err.message ? String(err.message).slice(0, 64) : "離線/API 錯誤";
         analysisCache.set(track.id, {
           status: "degraded",
           fallbackLabel: track.category,
