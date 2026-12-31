@@ -228,7 +228,8 @@
     // ====== 設定區 ======
     // 部署到 Cloudflare Worker 後，可將下方網址改成你的 Worker 網址，例如：
     // "https://omnilens-api.<your-subdomain>.workers.dev/api/analyze"
-    const ANALYZE_ENDPOINT = "https://noisy-wildflower-bee9.std1411803.workers.dev/api/analyze";
+    // 同網域部署於 Vercel 時使用 "/api/analyze"（自動固定美國 iad1 機房，避開香港封鎖）
+    const ANALYZE_ENDPOINT = "/api/analyze";
     const STABLE_TRIGGER_MS = 1000;   // 物體穩定出現 1 秒後觸發分析
     const API_RPM_LIMIT = 12;         // 每分鐘最多 12 次
     const CROP_PADDING_RATIO = 0.10;  // 裁切邊界外擴 10%
